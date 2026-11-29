@@ -61,7 +61,7 @@ int darling_dbus_load(const char* path, unsigned int flags, struct darling_dbus*
 {
 	void* lib = dlopen(path != NULL ? path : DARLING_DBUS_WRAPPER_PATH, RTLD_NOW | RTLD_LOCAL);
 
-	// x86Sim: the wrapper loads even when the host has no libdbus-1 (src/native: OPTIONAL); calling any of its
+	// The wrapper loads even when the host has no libdbus-1 (src/native: OPTIONAL); calling any of its
 	// functions then aborts the process, so a wrapper whose library is missing counts as not loaded.
 	if (lib != NULL)
 	{

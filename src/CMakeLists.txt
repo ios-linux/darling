@@ -252,6 +252,7 @@ endif()
 add_subdirectory(${CMAKE_SOURCE_DIR}/src/libtexturecodec/tests ${CMAKE_CURRENT_BINARY_DIR}/texturecodec-tests)
 
 add_subdirectory(startup)
+add_subdirectory(desktop-integration)
 
 include_directories(${CMAKE_SOURCE_DIR}/basic-headers)
 
@@ -602,6 +603,9 @@ if (COMPONENT_gui)
 
 	# /System/Library/Fonts
 	add_subdirectory(fonts)
+
+	# /System/Library/Sounds
+	add_subdirectory(sounds)
 
 	add_subdirectory(CoreAudio)
 	add_subdirectory(external/cups)
