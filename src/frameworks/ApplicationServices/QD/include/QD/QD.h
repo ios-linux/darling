@@ -118,11 +118,14 @@ typedef struct OpaqueGrafPtr* GrafPtr;
 typedef GrafPtr CGrafPtr;
 typedef CGrafPtr GWorldPtr;
 
+// A bitmap is 14 bytes (68K alignment), as the color icon and the picture structures that contain it expect
+#pragma pack(push, 2)
 struct BitMap {
   Ptr baseAddr;
   short rowBytes;
   Rect bounds;
 };
+#pragma pack(pop)
 typedef struct BitMap BitMap;
 typedef BitMap* BitMapPtr;
 
@@ -292,6 +295,9 @@ typedef QDArcProcPtr QDArcUPP;
 typedef QDPolyProcPtr QDPolyUPP;
 typedef QDRgnProcPtr QDRgnUPP;
 typedef QDBitsProcPtr QDBitsUPP;
+QDBitsUPP NewQDBitsUPP(QDBitsProcPtr userRoutine);
+void DisposeQDBitsUPP(QDBitsUPP userUPP);
+void InvokeQDBitsUPP(const BitMap *srcBits, const Rect *srcRect, const Rect *dstRect, short mode, RgnHandle maskRgn, QDBitsUPP userUPP);
 typedef QDCommentProcPtr QDCommentUPP;
 typedef QDTxMeasProcPtr QDTxMeasUPP;
 typedef QDGetPicProcPtr QDGetPicUPP;
@@ -414,6 +420,14 @@ Boolean IsPortPictureBeingDefined(CGrafPtr port);
 Boolean IsPortPolyBeingDefined(CGrafPtr port);
 Boolean QDIsPortBuffered(CGrafPtr port);
 Boolean QDIsPortBufferDirty(CGrafPtr port);
+short GetPortPenVisibility(CGrafPtr port);
+void SetPortOpColor(CGrafPtr port, const RGBColor *opColor);
+void SetPortTextMode(CGrafPtr port, short mode);
+Boolean IsValidPort(CGrafPtr port);
+Boolean IsPortClipRegionEmpty(CGrafPtr port);
+Boolean IsPortVisibleRegionEmpty(CGrafPtr port);
+void SectRegionWithPortClipRegion(CGrafPtr port, RgnHandle ioRegion);
+void SectRegionWithPortVisibleRegion(CGrafPtr port, RgnHandle ioRegion);
 OSStatus QDGetDirtyRegion(CGrafPtr port, RgnHandle rgn);
 OSStatus QDSetDirtyRegion(CGrafPtr port, RgnHandle rgn);
 void PortChanged(GrafPtr port);
@@ -524,6 +538,12 @@ void SetGWorld(CGrafPtr port, GDHandle gdh);
 const BitMap *GetPortBitMapForCopyBits(CGrafPtr port);
 void CopyBits(const BitMap *srcBits, const BitMap *dstBits, const Rect *srcRect, const Rect *dstRect,
 	short mode, RgnHandle maskRgn);
+void CopyMask(const BitMap *srcBits, const BitMap *maskBits, const BitMap *dstBits, const Rect *srcRect,
+	const Rect *maskRect, const Rect *dstRect);
+void CopyDeepMask(const BitMap *srcBits, const BitMap *maskBits, const BitMap *dstBits, const Rect *srcRect,
+	const Rect *maskRect, const Rect *dstRect, short mode, RgnHandle maskRgn);
+void StdBits(const BitMap *srcBits, const Rect *srcRect, const Rect *dstRect, short mode, RgnHandle maskRgn);
+void SetPortPix(PixMapHandle pm);
 GWorldFlags UpdateGWorld(GWorldPtr *offscreenGWorld, short pixelDepth, const Rect *boundsRect, CTabHandle cTable,
 	GDHandle aGDevice, GWorldFlags flags);
 
