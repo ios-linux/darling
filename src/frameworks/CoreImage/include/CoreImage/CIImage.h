@@ -22,6 +22,8 @@
 #include <CoreVideo/CVPixelBuffer.h>
 #include <ImageIO/CGImageProperties.h>
 
+extern NSString *const kCIImageColorSpace;
+
 typedef int CIFormat;
 
 extern const CIFormat kCIFormatARGB8;
@@ -39,6 +41,14 @@ extern const CIFormat kCIFormatRGBAf;
 }
 
 + (CIImage *) emptyImage;
++ (CIImage *) imageWithCGImage: (CGImageRef) cgImage;
+// Only 32BGRA buffers are supported (premultiplied alpha); any other format gives nil.
++ (CIImage *) imageWithCVPixelBuffer: (CVPixelBufferRef) pixelBuffer;
+- initWithCVPixelBuffer: (CVPixelBufferRef) pixelBuffer;
+// The pixels this image is made of; NULL for the empty image.
+- (CGImageRef) CGImage;
+// Orientation values use the TIFF/EXIF numbering (1 to 8), as CGImagePropertyOrientation does.
+- (CIImage *) imageByApplyingCGOrientation: (int) orientation;
 
 - initWithCGImage: (CGImageRef) cgImage;
 - initWithCVPixelBuffer: (CVPixelBufferRef) pixelBuffer;

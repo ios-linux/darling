@@ -50,6 +50,7 @@ const CFStringRef kCMFormatDescriptionColorPrimaries_ITU_R_709_2 = CFSTR("ITU_R_
 const CFStringRef kCMFormatDescriptionColorPrimaries_EBU_3213 = CFSTR("EBU_3213");
 const CFStringRef kCMFormatDescriptionColorPrimaries_SMPTE_C = CFSTR("SMPTE_C");
 const CFStringRef kCMFormatDescriptionColorPrimaries_ITU_R_2020 = CFSTR("ITU_R_2020");
+const CFStringRef kCMFormatDescriptionColorPrimaries_P22 = CFSTR("P22");
 const CFStringRef kCMFormatDescriptionColorPrimaries_P3_D65 = CFSTR("P3_D65");
 const CFStringRef kCMFormatDescriptionColorPrimaries_DCI_P3 = CFSTR("DCI_P3");
 const CFStringRef kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2 = CFSTR("ITU_R_709_2");
@@ -1027,11 +1028,6 @@ void* CMTimeCopyAsCVBufferTimeDictionary(void) {
     return NULL;
 }
 
-void* CMTimeCopyAsDictionary(void) {
-    if (verbose) puts("STUB: CMTimeCopyAsDictionary called");
-    return NULL;
-}
-
 void* CMTimeCopyDescription(void) {
     if (verbose) puts("STUB: CMTimeCopyDescription called");
     return NULL;
@@ -1039,11 +1035,6 @@ void* CMTimeCopyDescription(void) {
 
 void* CMTimeMakeFromCVBufferTimeDictionary(void) {
     if (verbose) puts("STUB: CMTimeMakeFromCVBufferTimeDictionary called");
-    return NULL;
-}
-
-void* CMTimeMakeFromDictionary(void) {
-    if (verbose) puts("STUB: CMTimeMakeFromDictionary called");
     return NULL;
 }
 

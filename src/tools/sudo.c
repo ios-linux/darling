@@ -24,16 +24,24 @@
 #include <sys/types.h>
 #include <errno.h>
 #include <limits.h>
+#include <sys/param.h>
+#include <sys/stat.h>
 #include <paths.h>
 
-unsigned int firstarg = 1, uid = 0, gid = 0;
+struct sudo_request
+{
+	unsigned int target_uid;
+	unsigned int target_gid;
+	int list_mode;
+	char **command_argv;
+	char **env_assignments;
+};
 
-static int list_mode = 0;
+static int parse_arguments(int argc, char **argv, char **env_assignments,
+	struct sudo_request *request);
+static int print_usage(void);
 
-int argparse(int, char**, char**);
-int usage(int, int);
-
-static int parse_id(const char *value, unsigned int *id)
+static int parse_numeric_id(const char *value, unsigned int *id)
 {
 	char *end;
 	unsigned long number;
@@ -48,15 +56,15 @@ static int parse_id(const char *value, unsigned int *id)
 	return 0;
 }
 
-static int apply_environment(char **assignments)
+static int apply_env_assignments(char **env_assignments)
 {
-	for (; *assignments; assignments++)
+	for (; *env_assignments; env_assignments++)
 	{
-		char *equals = strchr(*assignments, '=');
+		char *equals = strchr(*env_assignments, '=');
 		int result;
 
 		*equals = '\0';
-		result = setenv(*assignments, equals + 1, 1);
+		result = setenv(*env_assignments, equals + 1, 1);
 		*equals = '=';
 		if (result != 0)
 		{
@@ -67,164 +75,238 @@ static int apply_environment(char **assignments)
 	return 0;
 }
 
-static int run_sudo(int argc, char **argv, char *path_orig, char **assignments)
+static int is_executable_file(const char *path)
 {
-	char *path = path_orig, *fullpath = NULL;
-	int i, len;
+	struct stat status;
 
-	if (argparse(argc, argv, assignments))
-		return EXIT_FAILURE;
-	if (!list_mode && apply_environment(assignments))
-		return EXIT_FAILURE;
+	/* Directories can pass access(X_OK), but cannot be listed as commands. */
+	return stat(path, &status) == 0 && S_ISREG(status.st_mode) &&
+		access(path, X_OK) == 0;
+}
 
-	setuid(uid);
-	setgid(gid);
+/*
+ * Find an accessible command path for listing. PATH component handling
+ * follows Darling libc's execvPe().
+ *
+ * TODO: Move PATH iteration and candidate construction into a shared Darling
+ * libc component used by execvPe() and sudo -l. Keep access checks here and
+ * execution/error handling in execvPe().
+ * Reference:
+ * https://github.com/darlinghq/darling-Libc/blob/9f761b94f48513692bb0dd7c30b948ceb7bd6843/gen/FreeBSD/exec.c
+ *
+ * Returns 0 when resolved, 1 when not found, and -1 on allocation failure.
+ */
+static int find_command_path(const char *command, const char *lookup_path,
+	char *resolved_path, size_t resolved_path_size)
+{
+	char *path_copy, *path_entry, *directory;
+	size_t command_len;
 
-	if (firstarg == argc && list_mode)
+	if (!command[0])
+		return 1;
+
+	command_len = strlen(command);
+	if (strchr(command, '/'))
+	{
+		if (command_len >= resolved_path_size)
+			return 1;
+		memcpy(resolved_path, command, command_len + 1);
+		return is_executable_file(resolved_path) ? 0 : 1;
+	}
+
+	path_copy = strdup(lookup_path);
+	if (!path_copy)
+		return -1;
+
+	path_entry = path_copy;
+	while ((directory = strsep(&path_entry, ":")) != NULL)
+	{
+		size_t directory_len, prefix_len;
+		int add_slash;
+
+		/* Match execvPe(): an empty component means the current directory. */
+		if (!directory[0])
+			directory = ".";
+		directory_len = strlen(directory);
+		add_slash = directory[directory_len - 1] != '/';
+
+		if (directory_len >= resolved_path_size ||
+			(add_slash && directory_len == resolved_path_size - 1))
+			continue;
+		prefix_len = directory_len + add_slash;
+		if (command_len >= resolved_path_size - prefix_len)
+			continue;
+
+		memcpy(resolved_path, directory, directory_len);
+		if (add_slash)
+			resolved_path[directory_len] = '/';
+		memcpy(resolved_path + prefix_len, command, command_len + 1);
+
+		if (is_executable_file(resolved_path))
+		{
+			free(path_copy);
+			return 0;
+		}
+	}
+
+	free(path_copy);
+	return 1;
+}
+
+static int print_command_listing(const char *program_name, char **command_argv,
+	const char *lookup_path)
+{
+	char command_path[MAXPATHLEN];
+	int result, i;
+
+	if (!command_argv[0])
 	{
 		printf("List mode without command not supported yet.\n");
 		return EXIT_SUCCESS;
 	}
-	else if (list_mode)
+
+	/* Resolve the command without modifying the saved lookup PATH. */
+	result = find_command_path(command_argv[0], lookup_path,
+		command_path, sizeof(command_path));
+	if (result < 0)
 	{
-		/* Print fill path to command, then args if present */
-		len = strlen(path_orig);
-		for (i = 0; i < len; i++)
-		{
-			if (path_orig[i] == ':' || path_orig[i] == '\0')
-			{
-				path_orig[i] = '\0';
-				fullpath = malloc(strlen(argv[firstarg])+strlen(path)+2);
-				strcpy(fullpath, path);
-				fullpath[strlen(path)] = '/';
-				strcpy(fullpath+strlen(path)+1, argv[firstarg]);
-				if (access(fullpath, X_OK) == 0)
-					break;
-				free(fullpath);
-				fullpath = NULL;
-				path = path_orig+i+1;
-			}
-		}
-		if (!fullpath)
-		{
-			fprintf(stderr, "%s: %s: command not found\n", argv[0], argv[firstarg]);
-			return EXIT_FAILURE;
-		}
-		printf("%s", fullpath);
-		for (i = firstarg+1; i < argc; i++)
-		{
-			printf(" %s", argv[i]);
-		}
-		putchar('\n');
-		free(fullpath);
+		perror("Resolving sudo command failed");
+		return EXIT_FAILURE;
+	}
+	if (result > 0)
+	{
+		fprintf(stderr, "%s: %s: command not found\n", program_name, command_argv[0]);
+		return EXIT_FAILURE;
+	}
+
+	printf("%s", command_path);
+	for (i = 1; command_argv[i]; i++)
+		printf(" %s", command_argv[i]);
+	putchar('\n');
+	return EXIT_SUCCESS;
+}
+
+static int execute_sudo_request(const char *program_name,
+	const struct sudo_request *request, char *lookup_path)
+{
+	if (!request->list_mode && apply_env_assignments(request->env_assignments))
+		return EXIT_FAILURE;
+
+	setuid(request->target_uid);
+	setgid(request->target_gid);
+
+	if (request->list_mode)
+		return print_command_listing(program_name, request->command_argv, lookup_path);
+	if (!request->command_argv[0])
 		return EXIT_SUCCESS;
-	}
-	else
-	{
-		if (firstarg < argc)
-		{
-			/* Command assignments change the child environment, not lookup. */
-			execvP(argv[firstarg], path_orig, &argv[firstarg]);
-			perror("Running sudo failed");
-		}
-		else
-			return EXIT_SUCCESS;
-	}
+
+	/* Command assignments change the child environment, not lookup. */
+	execvP(request->command_argv[0], lookup_path, request->command_argv);
+	perror("Running sudo failed");
 	return EXIT_FAILURE;
 }
 
 int main(int argc, char **argv)
 {
 	const char *inherited_path = getenv("PATH");
-	char *path = strdup(inherited_path ? inherited_path : _PATH_DEFPATH);
-	char **assignments = calloc(argc, sizeof(*assignments));
+	char *lookup_path = strdup(inherited_path ? inherited_path : _PATH_DEFPATH);
+	char **env_assignments = calloc(argc, sizeof(*env_assignments));
+	struct sudo_request request;
 	int status = EXIT_FAILURE;
 
-	if (!path || !assignments)
+	if (!lookup_path || !env_assignments)
 		perror("Preparing sudo environment failed");
-	else
-		status = run_sudo(argc, argv, path, assignments);
+	else if (!parse_arguments(argc, argv, env_assignments, &request))
+		status = execute_sudo_request(argv[0], &request, lookup_path);
 
-	free(assignments);
-	free(path);
+	free(env_assignments);
+	free(lookup_path);
 	return status;
 }
 
-int argparse(int argc, char **argv, char **assignments)
+/* The request borrows argv and the caller's argc-sized env_assignments buffer.
+ * Parsing does not change the arguments, environment, or process identity.
+ * The assignment buffer is scratch until parsing succeeds; only a successful
+ * parse writes the request. Errors and usage are printed to stderr. */
+static int parse_arguments(int argc, char **argv, char **env_assignments,
+	struct sudo_request *request)
 {
-	unsigned int env_vars = 0;
+	struct sudo_request parsed_request = {0};
+	unsigned int assignment_count = 0;
+	int argument_index;
 
-	for (firstarg = 1; firstarg < argc; firstarg++)
+	for (argument_index = 1; argument_index < argc; argument_index++)
 	{
-		if (!strcmp(argv[firstarg], "-g") || !strcmp(argv[firstarg], "-u"))
+		if (!strcmp(argv[argument_index], "-g") || !strcmp(argv[argument_index], "-u"))
 		{
-			const char *option = argv[firstarg];
-			unsigned int *id = option[1] == 'u' ? &uid : &gid;
+			const char *option = argv[argument_index];
+			unsigned int *id = option[1] == 'u'
+				? &parsed_request.target_uid : &parsed_request.target_gid;
 
-			if (++firstarg == (unsigned int)argc || parse_id(argv[firstarg], id))
+			if (++argument_index == argc || parse_numeric_id(argv[argument_index], id))
 			{
 				fprintf(stderr, "%s requires a numeric ID\n", option);
 				return 1;
 			}
 		}
-		else if (!strcmp(argv[firstarg], "-A"))
+		else if (!strcmp(argv[argument_index], "-A"))
 		{
 		}
-		else if (!strcmp(argv[firstarg], "-n"))
+		else if (!strcmp(argv[argument_index], "-n"))
 		{
 		}
-		else if (!strcmp(argv[firstarg], "-v"))
+		else if (!strcmp(argv[argument_index], "-v"))
 		{
 		}
-		else if(!strcmp(argv[firstarg], "--"))
+		else if (!strcmp(argv[argument_index], "--"))
 		{
-			firstarg++;
+			argument_index++;
 			break;
 		}
-		else if(!strcmp(argv[firstarg], "-k"))
+		else if (!strcmp(argv[argument_index], "-k"))
 		{
 		}
-		else if(!strcmp(argv[firstarg], "--help"))
+		else if (!strcmp(argv[argument_index], "--help"))
 		{
-			return usage(argc, 1);
+			return print_usage();
 		}
-		else if (!strcmp(argv[firstarg], "-l"))
+		else if (!strcmp(argv[argument_index], "-l"))
 		{
-			list_mode = 1;
+			parsed_request.list_mode = 1;
 		}
 		else
 		{
-			char *equals = strchr(argv[firstarg], '=');
-			char *slash = strchr(argv[firstarg], '/');
+			char *equals = strchr(argv[argument_index], '=');
+			char *slash = strchr(argv[argument_index], '/');
 
 			/* An '=' in a command path is part of the command. */
-			if (argv[firstarg][0] == '-' || !equals || (slash && slash < equals))
+			if (argv[argument_index][0] == '-' || !equals || (slash && slash < equals))
 				break;
 
-			if (equals == argv[firstarg])
+			if (equals == argv[argument_index])
 			{
 				fprintf(stderr, "Environment assignment requires a name\n");
 				return 1;
 			}
-			assignments[env_vars++] = argv[firstarg];
+			env_assignments[assignment_count++] = argv[argument_index];
 		}
 	}
-	if (env_vars && firstarg == (unsigned int)argc)
-		return usage(argc, 0);
+	if (assignment_count && argument_index == argc)
+		return print_usage();
+	env_assignments[assignment_count] = NULL;
+	parsed_request.env_assignments = env_assignments;
+	parsed_request.command_argv = &argv[argument_index];
+	*request = parsed_request;
 	return 0;
 }
 
-int usage(int argc, int arg_help)
+static int print_usage(void)
 {
-	if (argc <= firstarg || arg_help == 1)
-	{
-		fprintf(stderr, "This is a fake 'sudo' implementation, intended for use in Darling.\n"
+	fprintf(stderr, "This is a fake 'sudo' implementation, intended for use in Darling.\n"
 				"Processes will think they are run as UID/GID 0, but they are still run as your original UID/GID.\n"
 				"One purpose of this program is to convince some tools that they can write into '/'.\n"
 				"Another is to enable you to talk to certain system daemons.\n"
 				"\nUsage:\n"
 				"  sudo [-g GID] [-u UID] [-k] [NAME=value ...] [--] COMMAND [ARG ...]\n");
-		return 1;
-	}
-	return 0;
+	return 1;
 }

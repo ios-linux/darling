@@ -42,6 +42,16 @@ NSString * const kCIInputImageKey = @"inputImage";
 NSString * const kCIInputIntensityKey = @"inputIntensity";
 NSString * const kCIInputSaturationKey = @"inputSaturation";
 NSString *const kCIInputRadiusKey = @"inputRadius";
+// The strings are the names the public SDK headers document; they have not been compared with a Mac.
+// Test: tests/src/coreimage_sdk_constants.m
+NSString *const kCIInputScaleKey = @"inputScale";
+NSString *const kCIInputAspectRatioKey = @"inputAspectRatio";
+NSString *const kCIAttributeFilterCategories = @"CIAttributeFilterCategories";
+NSString *const kCICategoryColorEffect = @"CICategoryColorEffect";
+NSString *const kCICategoryInterlaced = @"CICategoryInterlaced";
+NSString *const kCICategoryNonSquarePixels = @"CICategoryNonSquarePixels";
+NSString *const kCICategoryStillImage = @"CICategoryStillImage";
+NSString *const kCICategoryVideo = @"CICategoryVideo";
 NSString * const kCIOutputImageKey = @"outputImage";
 NSString * const kCIApplyOptionDefinition = @"definition";
 
@@ -160,6 +170,20 @@ static NSString *archiveKey(NSString *parameter) {
         [self setValue: nil forKey: key];
     }
     [super dealloc];
+}
+
++ (CIFilter *) filterWithName: (NSString *) name {
+    Class filterClass = NSClassFromString(name);
+    if (filterClass == Nil || filterClass == [CIFilter class] || ![filterClass isSubclassOfClass: [CIFilter class]]) {
+        return nil;
+    }
+    CIFilter *filter = [[[filterClass alloc] init] autorelease];
+    [filter setDefaults];
+    return filter;
+}
+
+- (CIImage *) outputImage {
+    return nil;
 }
 
 /* No attributes and no input parameters, so there are no defaults to restore. Apple

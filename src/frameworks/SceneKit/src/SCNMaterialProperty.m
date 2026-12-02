@@ -22,6 +22,22 @@
 
 @implementation SCNMaterialProperty
 
+@synthesize contents = _contents;
+@synthesize intensity = _intensity;
+
+- (instancetype)init
+{
+    if ((self = [super init]))
+        _intensity = 1;
+    return self;
+}
+
+- (void)dealloc
+{
+    [_contents release];
+    [super dealloc];
+}
+
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
 {
     return [super methodSignatureForSelector: aSelector] ?: DarlingStubMethodSignature(aSelector);

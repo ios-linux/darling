@@ -28,6 +28,9 @@
     uint64_t lastSerial;
     __unsafe_unretained id delegate;
     dispatch_queue_t delegateQueue;
+    OSType pixelFormat; // kCVPixelBufferPixelFormatTypeKey of the attributes, 0 if they have none
+    NSLock *swsLock;    // guards swsContext, the libswscale context (a struct SwsContext *) of the conversion to 4:2:0
+    void *swsContext;
 }
 
 @end
