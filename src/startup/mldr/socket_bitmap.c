@@ -19,6 +19,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <stdbool.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -180,7 +181,15 @@ int socket_bitmap_place(socket_bitmap_t* bitmap, int fd) {
 		}
 
 		if (placed < 0) {
+			// x86Sim: with a low soft limit every number from the slot up to the limit can be in use (ours above it,
+			// another holder on it, such as libsystem_kernel's prefix descriptor at 1000 under a limit of 1024), and
+			// F_DUPFD then fails with EMFILE although lower slots are free. A held slot is skipped like below.
+			int err = errno;
+			if (err == EMFILE && fcntl(slot, F_GETFD) >= 0) {
+				continue;
+			}
 			socket_bitmap_put(bitmap, slot);
+			errno = err;
 			return -1;
 		}
 

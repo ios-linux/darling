@@ -195,6 +195,70 @@ static int test_default_top_is_capped(void)
 	return 0;
 }
 
+// With a low soft limit (a host whose user manager starts services at 1024), descriptors other code keeps near
+// the top, such as libsystem_kernel's prefix descriptor at 1000, sit among the slots. When every number above
+// such a descriptor is already one of ours, F_DUPFD from its slot finds nothing free below the limit (EMFILE):
+// the slot must be skipped like any other held one, not end the placement (a phone's 24th thread got no socket).
+static int test_place_below_held_slot_at_low_limit(void)
+{
+	enum { TOP = 95 };
+	struct rlimit saved, low;
+	socket_bitmap_t placing = {
+		.mutex = PTHREAD_MUTEX_INITIALIZER,
+		.highest = TOP,
+	};
+	int foreign[2], ours[2], placed[8];
+	struct stat before, after;
+
+	if (getrlimit(RLIMIT_NOFILE, &saved) != 0)
+	{
+		printf("FAIL: getrlimit\n");
+		return 1;
+	}
+	if (pipe(foreign) != 0 || pipe(ours) != 0 || dup2(foreign[0], TOP - 5) != TOP - 5)
+	{
+		printf("FAIL: cannot set up descriptors\n");
+		return 1;
+	}
+	fstat(TOP - 5, &before);
+	low = saved;
+	low.rlim_cur = TOP + 1;
+	if (setrlimit(RLIMIT_NOFILE, &low) != 0)
+	{
+		printf("FAIL: cannot lower the soft limit\n");
+		return 1;
+	}
+
+	int failed = 0;
+	for (int i = 0; i < 8; i++)
+	{
+		placed[i] = socket_bitmap_place(&placing, ours[0]);
+		if (placed[i] < 0 || placed[i] == TOP - 5)
+		{
+			printf("FAIL: socket %d placed at %d with a held slot at %d and a limit of %d\n", i, placed[i], TOP - 5, TOP + 1);
+			failed = 1;
+			break;
+		}
+	}
+	setrlimit(RLIMIT_NOFILE, &saved);
+	if (failed)
+		return 1;
+	if (placed[5] != TOP - 6)
+	{
+		printf("FAIL: the socket after the held slot is at %d, not %d\n", placed[5], TOP - 6);
+		return 1;
+	}
+	fstat(TOP - 5, &after);
+	if (before.st_ino != after.st_ino)
+	{
+		printf("FAIL: placing replaced the held descriptor\n");
+		return 1;
+	}
+	for (int i = 0; i < 8; i++)
+		close(placed[i]);
+	return 0;
+}
+
 int main(void)
 {
 	int keepers[LONG_LIVED];
@@ -241,6 +305,8 @@ int main(void)
 	if (test_allocation_is_stable() != 0)
 		return 1;
 	if (test_default_top_is_capped() != 0)
+		return 1;
+	if (test_place_below_held_slot_at_low_limit() != 0)
 		return 1;
 
 	printf("socket_bitmap: OK\n");
