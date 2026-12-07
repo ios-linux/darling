@@ -38,7 +38,9 @@ cc -std=gnu11 -Wall -Wextra -Werror -D_GNU_SOURCE -Isrc/startup tests/launcher/w
 covers `darling remove-workdir` without root: the work directory is found next to the prefix (also with a trailing
 slash, and after the prefix was deleted), a link or a file in its place is refused and never followed, links inside
 it are removed as links, directories without permissions of the user's own are removed, and the root step leaves a
-`private` directory that is not root's to the user.
+`private` directory that is not root's to the user. With the test's own uid standing in for root, the root step removes
+only overlayfs's root-only `work` and `index` directories (in an older launcher's work directory of root's, and in a
+`private` that holds nothing else), and leaves the contents of any other directory of root's named `<something>.workdir`.
 
 ## Modes
 

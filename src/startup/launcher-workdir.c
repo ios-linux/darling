@@ -22,16 +22,28 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
 static const char workdirSuffix[] = ".workdir";
 static const char privateName[] = "private";
+// What overlayfs makes in its work directory (index only with index=on)
+static const char* const overlayNames[] = { "work", "index" };
+
+bool launcherMayUnlink(const struct stat* parent, const struct stat* entry, uid_t uid)
+{
+	// In a directory with the sticky bit an entry can only be removed by its owner or the directory's owner.
+	if ((parent->st_mode & S_ISVTX) && parent->st_uid != uid && entry->st_uid != uid)
+		return false;
+	return true;
+}
 
 int launcherOpenWorkdir(const char* prefix, uid_t uid, int* parentFd, int* workFd, char* name, size_t nameSize, struct stat* st)
 {
 	char parent[4096];
+	struct stat parentSt;
 	size_t len = strlen(prefix);
 	const char* slash;
 	size_t baseLen;
@@ -73,12 +85,37 @@ int launcherOpenWorkdir(const char* prefix, uid_t uid, int* parentFd, int* workF
 		*workFd = *parentFd = -1;
 		return EPERM;
 	}
+	// Root empties a work directory of root's for a user who could remove the directory from its parent
+	// (checked with the user's ids, which the caller has taken on): otherwise any root-owned directory
+	// named "<something>.workdir" the user can reach would be emptied for them.
+	if (faccessat(*parentFd, ".", W_OK | X_OK, AT_EACCESS) != 0 || fstat(*parentFd, &parentSt) != 0
+		|| !launcherMayUnlink(&parentSt, st, uid))
+	{
+		close(*workFd);
+		close(*parentFd);
+		*workFd = *parentFd = -1;
+		return EPERM;
+	}
+	return 0;
+}
+
+// The id of the mount the open file fd is on, or 0 where the kernel cannot tell (before Linux 5.8). A
+// bind mount of a directory of the same filesystem has the same st_dev, but its own mount id.
+static uint64_t mountOf(int fd)
+{
+#ifdef STATX_MNT_ID
+	struct statx stx;
+
+	if (statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &stx) == 0 && (stx.stx_mask & STATX_MNT_ID))
+		return stx.stx_mnt_id;
+#endif
+	(void) fd;
 	return 0;
 }
 
 // Opens the directory name of dirFd, which fstatat() found to be *expect, without following a link, and
-// checks it is still that directory.
-static int openSubdir(int dirFd, const char* name, const struct stat* expect)
+// checks it is still that directory, on the mount mnt (unless that is 0).
+static int openSubdir(int dirFd, const char* name, const struct stat* expect, uint64_t mnt)
 {
 	struct stat st;
 	int fd = openat(dirFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -98,10 +135,16 @@ static int openSubdir(int dirFd, const char* name, const struct stat* expect)
 		errno = EAGAIN;
 		return -1;
 	}
+	if (mnt != 0 && mountOf(fd) != mnt)
+	{
+		close(fd);
+		errno = EXDEV;
+		return -1;
+	}
 	return fd;
 }
 
-static int removeContents(int dirFd, dev_t dev)
+static int removeContents(int dirFd, dev_t dev, uint64_t mnt)
 {
 	int firstError = 0;
 	int listFd = dup(dirFd);
@@ -133,11 +176,11 @@ static int removeContents(int dirFd, dev_t dev)
 
 			if (st.st_dev != dev)
 				error = EXDEV;
-			else if ((sub = openSubdir(dirFd, ent->d_name, &st)) < 0)
+			else if ((sub = openSubdir(dirFd, ent->d_name, &st, mnt)) < 0)
 				error = errno;
 			else
 			{
-				error = removeContents(sub, dev);
+				error = removeContents(sub, dev, mnt);
 				close(sub);
 				if (unlinkat(dirFd, ent->d_name, AT_REMOVEDIR) != 0 && error == 0)
 					error = errno;
@@ -163,33 +206,138 @@ int launcherRemoveTreeContents(int dirFd)
 		return errno;
 	if (!S_ISDIR(st.st_mode))
 		return ENOTDIR;
-	return removeContents(dirFd, st.st_dev);
+	return removeContents(dirFd, st.st_dev, mountOf(dirFd));
+}
+
+bool launcherIsOverlayDir(const struct stat* st, dev_t dev, uid_t owner)
+{
+	return S_ISDIR(st->st_mode) && st->st_uid == owner && !(st->st_mode & (S_IRWXG | S_IRWXO)) && st->st_dev == dev;
+}
+
+static bool isOverlayName(const char* name)
+{
+	for (size_t i = 0; i < sizeof(overlayNames) / sizeof(overlayNames[0]); i++)
+	{
+		if (strcmp(name, overlayNames[i]) == 0)
+			return true;
+	}
+	return false;
+}
+
+// Opens name in dirFd if it is a directory that launcherIsOverlayDir() accepts. Returns the descriptor,
+// -1 with errno 0 when there is nothing of that kind there (left to the user), or -1 with errno set.
+static int openOverlayDir(int dirFd, const char* name, dev_t dev, uint64_t mnt, uid_t owner)
+{
+	struct stat st;
+
+	if (fstatat(dirFd, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+	{
+		if (errno == ENOENT)
+			errno = 0;
+		return -1;
+	}
+	if (!launcherIsOverlayDir(&st, dev, owner))
+	{
+		errno = 0;
+		return -1;
+	}
+	// The same directory (openSubdir() checks): only its owner could have changed its owner or mode since.
+	return openSubdir(dirFd, name, &st, mnt);
+}
+
+// Removes the overlay directory name of dirFd (see openOverlayDir()) and all in it.
+static int removeOverlayDir(int dirFd, const char* name, dev_t dev, uint64_t mnt, uid_t owner)
+{
+	int fd = openOverlayDir(dirFd, name, dev, mnt, owner);
+	int error;
+
+	if (fd < 0)
+		return errno;
+	error = removeContents(fd, dev, mnt);
+	close(fd);
+	if (unlinkat(dirFd, name, AT_REMOVEDIR) != 0 && errno != ENOENT && error == 0)
+		error = errno;
+	return error;
+}
+
+// darlingserver's "private": removed only when it holds nothing but overlayfs's directories.
+static int removePrivate(int workFd, dev_t dev, uint64_t mnt, uid_t owner)
+{
+	int fd = openOverlayDir(workFd, privateName, dev, mnt, owner);
+	int listFd, error = 0;
+	DIR* dir;
+	struct dirent* ent;
+	bool onlyOverlay = true;
+
+	if (fd < 0)
+		return errno;
+	listFd = dup(fd);
+	dir = listFd >= 0 ? fdopendir(listFd) : NULL;
+	if (dir == NULL)
+	{
+		error = errno;
+		if (listFd >= 0)
+			close(listFd);
+		close(fd);
+		return error;
+	}
+	while ((ent = readdir(dir)) != NULL)
+	{
+		struct stat st;
+
+		if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+			continue;
+		if (!isOverlayName(ent->d_name) || fstatat(fd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0
+			|| !launcherIsOverlayDir(&st, dev, owner))
+		{
+			onlyOverlay = false;
+			break;
+		}
+	}
+	closedir(dir);
+
+	if (onlyOverlay)
+	{
+		for (size_t i = 0; i < sizeof(overlayNames) / sizeof(overlayNames[0]); i++)
+		{
+			int e = removeOverlayDir(fd, overlayNames[i], dev, mnt, owner);
+
+			if (e != 0 && error == 0)
+				error = e;
+		}
+	}
+	close(fd);
+	if (onlyOverlay && error == 0 && unlinkat(workFd, privateName, AT_REMOVEDIR) != 0 && errno != ENOENT)
+		error = errno;
+	return error;
+}
+
+int launcherEmptyWorkdirOf(int workFd, const struct stat* st, uid_t uid, uid_t owner)
+{
+	uint64_t mnt = mountOf(workFd);
+	int error;
+
+	if (!S_ISDIR(st->st_mode) || (st->st_uid != uid && st->st_uid != owner))
+		return EPERM;
+
+	error = removePrivate(workFd, st->st_dev, mnt, owner);
+	if (st->st_uid == owner)
+	{
+		// An older launcher's work directory (root's) was overlayfs's work directory itself.
+		for (size_t i = 0; i < sizeof(overlayNames) / sizeof(overlayNames[0]); i++)
+		{
+			int e = removeOverlayDir(workFd, overlayNames[i], st->st_dev, mnt, owner);
+
+			if (e != 0 && error == 0)
+				error = e;
+		}
+	}
+	return error;
 }
 
 int launcherEmptyWorkdir(int workFd, const struct stat* st, uid_t uid)
 {
-	struct stat pst;
-	int privFd, error;
-
-	// A work directory of root's that nobody else can write to holds only what root made.
-	if (st->st_uid == 0)
-		return launcherRemoveTreeContents(workFd);
-	if (st->st_uid != uid)
-		return EPERM;
-
-	// In one of the user's, only darlingserver's root-only directory is root's to remove.
-	if (fstatat(workFd, privateName, &pst, AT_SYMLINK_NOFOLLOW) != 0)
-		return errno == ENOENT ? 0 : errno;
-	if (!S_ISDIR(pst.st_mode) || pst.st_uid != 0 || (pst.st_mode & (S_IRWXG | S_IRWXO)) || pst.st_dev != st->st_dev)
-		return 0; // not root's: the user removes it
-	privFd = openSubdir(workFd, privateName, &pst);
-	if (privFd < 0)
-		return errno;
-	error = removeContents(privFd, pst.st_dev);
-	close(privFd);
-	if (unlinkat(workFd, privateName, AT_REMOVEDIR) != 0 && error == 0 && errno != ENOENT)
-		error = errno;
-	return error;
+	return launcherEmptyWorkdirOf(workFd, st, uid, 0);
 }
 
 int launcherRemoveTree(int parentFd, const char* name)
@@ -201,10 +349,10 @@ int launcherRemoveTree(int parentFd, const char* name)
 		return errno == ENOENT ? 0 : errno;
 	if (!S_ISDIR(st.st_mode))
 		return unlinkat(parentFd, name, 0) == 0 || errno == ENOENT ? 0 : errno;
-	fd = openSubdir(parentFd, name, &st);
+	fd = openSubdir(parentFd, name, &st, 0);
 	if (fd < 0)
 		return errno;
-	error = removeContents(fd, st.st_dev);
+	error = removeContents(fd, st.st_dev, mountOf(fd));
 	close(fd);
 	if (unlinkat(parentFd, name, AT_REMOVEDIR) != 0 && errno != ENOENT && error == 0)
 		error = errno;

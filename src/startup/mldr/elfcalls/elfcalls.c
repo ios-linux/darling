@@ -88,6 +88,18 @@ static int __dserver_process_lifetime_pipe_refresh() {
 
 extern void __mldr_socket_bitmap_postfork_child(void);
 
+#if DARLING_EMU_GUEST_I386
+#include "../emu/emu_lowheap32.h"
+
+static int free_host_block(void* ptr)
+{
+	if (!emu_lowheap32_enabled() || !emu_lowheap32_owns(ptr))
+		return 0;
+	free(ptr); // mldr's free, which returns it to the low heap
+	return 1;
+}
+#endif
+
 void elfcalls_make(struct elf_calls* calls)
 {
 	calls->dlopen = dlopen_simple;
@@ -139,4 +151,7 @@ void elfcalls_make(struct elf_calls* calls)
 	calls->native_fork = __mldr_native_fork;
 
 	calls->inherited_nofile_limit = __mldr_inherited_nofile_limit;
+#if DARLING_EMU_GUEST_I386
+	calls->free_host_block = free_host_block;
+#endif
 }

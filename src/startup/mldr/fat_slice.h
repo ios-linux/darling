@@ -68,6 +68,10 @@ enum mldr_fat_result mldr_fat_select(const uint8_t* data, size_t len, uint64_t f
 		const uint32_t prefs[4], uint32_t forced, uint32_t native, uint32_t fallback,
 		struct mldr_fat_slice* out);
 
+enum mldr_fat_result mldr_fat_select_chain(const uint8_t* data, size_t len, uint64_t file_size,
+		const uint32_t prefs[4], uint32_t forced, uint32_t native,
+		const uint32_t* fallbacks, size_t nfallbacks, struct mldr_fat_slice* out);
+
 /**
  * The CPU type a Mach-O file can run as: `cputype` if the file is a thin
  * Mach-O of that type or a universal file with a usable slice of it (bounds
