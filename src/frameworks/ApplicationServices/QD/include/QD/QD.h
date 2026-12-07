@@ -222,6 +222,8 @@ typedef PicPtr *PicHandle;
 typedef struct OpenCPicParams OpenCPicParams;
 PicHandle OpenCPicture(const OpenCPicParams *newHeader);
 void ClosePicture(void);
+PicHandle OpenPicture(const Rect *picFrame);
+void KillPicture(PicHandle myPicture);
 #endif
 
 #ifndef __LP64__
@@ -482,6 +484,37 @@ struct Pattern {
 typedef struct Pattern Pattern;
 typedef const Pattern *ConstPatternParam;
 
+/* Pixel patterns */
+#pragma pack(push, 2)
+struct PixPat {
+	short patType;
+	PixMapHandle patMap;
+	Handle patData;
+	Handle patXData;
+	short patXValid;
+	Handle patXMap;
+	Pattern pat1Data;
+};
+#pragma pack(pop)
+typedef struct PixPat PixPat;
+typedef PixPat *PixPatPtr;
+typedef PixPatPtr *PixPatHandle;
+PixPatHandle NewPixPat(void);
+void DisposePixPat(PixPatHandle pp);
+void CopyPixPat(PixPatHandle srcPP, PixPatHandle dstPP);
+void MakeRGBPat(PixPatHandle pp, const RGBColor *myColor);
+PixPatHandle GetPixPat(short patID);
+void PenPixPat(PixPatHandle pp);
+void BackPixPat(PixPatHandle pp);
+void FillCRect(const Rect *r, PixPatHandle pp);
+void FillCRgn(RgnHandle rgn, PixPatHandle pp);
+PixPatHandle GetPortPenPixPat(CGrafPtr port, PixPatHandle penPattern);
+PixPatHandle GetPortBackPixPat(CGrafPtr port, PixPatHandle backPattern);
+PixPatHandle GetPortFillPixPat(CGrafPtr port, PixPatHandle fillPattern);
+void SetPortPenPixPat(CGrafPtr port, PixPatHandle penPattern);
+void SetPortBackPixPat(CGrafPtr port, PixPatHandle backPattern);
+void SetPortFillPixPat(CGrafPtr port, PixPatHandle fillPattern);
+
 void PenNormal(void);
 void PenSize(short width, short height);
 void PenMode(short mode);
@@ -547,6 +580,22 @@ void SetPortPix(PixMapHandle pm);
 GWorldFlags UpdateGWorld(GWorldPtr *offscreenGWorld, short pixelDepth, const Rect *boundsRect, CTabHandle cTable,
 	GDHandle aGDevice, GWorldFlags flags);
 
+/* Run-length coding, bit images, pixel maps (32-bit only) */
+void PackBits(Ptr *srcPtr, Ptr *dstPtr, short srcBytes);
+void UnpackBits(Ptr *srcPtr, Ptr *dstPtr, short dstBytes);
+Ptr GetMaskTable(void);
+void SeedFill(const void *srcPtr, void *dstPtr, short srcRow, short dstRow, short height, short words, short seedH, short seedV);
+void CalcMask(const void *srcPtr, void *dstPtr, short srcRow, short dstRow, short height, short words);
+void CopyPixMap(PixMapHandle srcPM, PixMapHandle dstPM);
+void SetPortBits(const BitMap *bm);
+typedef Boolean (*ColorSearchProcPtr)(RGBColor *rgb, long *position);
+typedef ColorSearchProcPtr ColorSearchUPP;
+ColorSearchUPP NewColorSearchUPP(ColorSearchProcPtr userRoutine);
+void DisposeColorSearchUPP(ColorSearchUPP userUPP);
+Boolean InvokeColorSearchUPP(RGBColor *rgb, long *position, ColorSearchUPP userUPP);
+void SeedCFill(const BitMap *srcBits, const BitMap *dstBits, const Rect *srcRect, const Rect *dstRect, short seedH, short seedV, ColorSearchUPP matchProc, long matchData);
+void CalcCMask(const BitMap *srcBits, const BitMap *dstBits, const Rect *srcRect, const Rect *dstRect, const RGBColor *seedRGB, ColorSearchUPP matchProc, long matchData);
+
 /* Pictures */
 PicHandle GetPicture(short pictureID);
 void DrawPicture(PicHandle myPicture, const Rect *dstRect);
@@ -581,6 +630,26 @@ typedef FMetricRec *FMetricRecPtr;
 void FontMetrics(FMetricRecPtr theMetrics);
 void GetFNum(ConstStr255Param name, short *familyID);
 void GetFontName(short familyID, Str255 name);
+Boolean RealFont(short fontNum, short size);
+short GetSysFont(void);
+short GetAppFont(void);
+
+/* The Font Manager: font families */
+typedef SInt16 FMFontFamily;
+typedef SInt16 FMFontStyle;
+struct FMFontFamilyIterator {
+	UInt32 reserved[16];
+};
+typedef struct FMFontFamilyIterator FMFontFamilyIterator;
+struct FMFilter;
+typedef struct FMFilter FMFilter;
+OSStatus FMCreateFontFamilyIterator(const FMFilter *iFilter, void *iRefCon, OptionBits iOptions, FMFontFamilyIterator *ioIterator);
+OSStatus FMDisposeFontFamilyIterator(FMFontFamilyIterator *ioIterator);
+OSStatus FMResetFontFamilyIterator(const FMFilter *iFilter, void *iRefCon, OptionBits iOptions, FMFontFamilyIterator *ioIterator);
+OSStatus FMGetNextFontFamily(FMFontFamilyIterator *ioIterator, FMFontFamily *oFontFamily);
+FMFontFamily FMGetFontFamilyFromName(ConstStr255Param iName);
+OSStatus FMGetFontFamilyName(FMFontFamily iFontFamily, Str255 oName);
+OSStatus FMGetFontFamilyTextEncoding(FMFontFamily iFontFamily, UInt32 *oTextEncoding);
 
 /* Quartz drawing into a port (32-bit only, as on macOS) */
 OSStatus QDBeginCGContext(CGrafPtr inPort, CGContextRef *outContext);
